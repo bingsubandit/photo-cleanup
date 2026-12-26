@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Photo Cleanup",
+  "version": "0.1.0",
+  "description": "Lets the Photo Cleanup page read your Google Photos library and move photos to trash after you confirm.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsd+IQTDexHPNi/47jCIzOoUuKrOZEJM5iUcUlxSpht+b2XCRa8iPbLDrn0u+YcYCxlfIUZi2zxy1+dxtWYad1NvNn4tojW5prj4fQB1xOg8M6SdVlkEs16uQ3mkfh9w5NNeRIIFnm2dzkOKrjBoD2B3T6Ve3Ijm5TX6Wiu426SxmSj0CoLpGEkX71m+pTJ+hk6zsDDn4jmunZVd/zkoIvaDOJk1OJ9nGZqY9l4oCLPHZnTzhT1cz1rJcCMwVsfF+0Tc1UF/QxfkkkQ9bcrP/9IbfJBRVQ3c4cg9HHoZDXQplP5yZ1tkoQN4BYcESSGprNoN91764yS8WyJRaCLTwsQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["scripting", "storage"],
+  "host_permissions": ["https://photos.google.com/*"],
+  "background": { "service_worker": "ext/background.js", "type": "module" },
+  "action": { "default_title": "Open Photo Cleanup" },
+  "externally_connectable": { "matches": ["https://bingsubandit.github.io/photo-cleanup/*"] }
+}
