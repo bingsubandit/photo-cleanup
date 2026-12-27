@@ -3,7 +3,7 @@
 // which the person approves in confirm.html, a window the page can't touch.
 import * as google from './google.js';
 
-const READS = ['library', 'search', 'albums', 'album', 'info', 'thumbs', 'freshThumb'];
+const READS = ['library', 'search', 'albums', 'album', 'info', 'thumbs', 'video', 'freshThumb'];
 const MAX_PLAN = 2000;
 
 const ops = {

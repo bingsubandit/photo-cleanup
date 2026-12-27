@@ -90,7 +90,8 @@ const lazy = new IntersectionObserver((entries) => {
   }
 }, { rootMargin: '300px' });
 
-function image(item, size, { now = false } = {}) {
+/** A picture, or for videos a still that turns into the playing video once it has loaded. */
+function image(item, size, { now = false, onstate = () => {} } = {}) {
   const img = h('img', { alt: item.name || `Photo from ${day(item.ts)}`, draggable: false });
   img.load = async () => {
     const src = await thumb(item, size);
@@ -99,7 +100,137 @@ function image(item, size, { now = false } = {}) {
   };
   if (now) img.load();
   else lazy.observe(img);
+  if (item.duration) {
+    img.start = () => play(item, img, now && size > 400, onstate);
+    onScreen.observe(img);
+  }
   return img;
+}
+
+// ---------- videos ----------
+
+const SMALL = 4e6; // bytes to load for a tile
+const LARGE = 16e6; // and for the swipe card
+const clips = new Map();
+const line = [];
+let loading = 0;
+
+function pump() {
+  while (loading < 2 && line.length) {
+    const job = line.shift();
+    if (!job.wanted()) {
+      job.done(null);
+      continue;
+    }
+    loading++;
+    job.run().then(job.done, job.fail).finally(() => {
+      loading--;
+      pump();
+    });
+  }
+}
+
+async function fetchClip(item, cap) {
+  const get = () => call('video', { account: s.account, url: item.thumb, cap });
+  const res = await get().catch(async (e) => {
+    const url = await call('freshThumb', { account: s.account, key: item.mediaKey }).catch(() => null);
+    if (!url || url === item.thumb) throw e;
+    item.thumb = url;
+    return get();
+  });
+  const raw = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
+  return { url: URL.createObjectURL(new Blob([raw], { type: res.type })), truncated: res.truncated };
+}
+
+/** Loads a clip once. `wanted` drops it from the line when its card is gone by then. */
+function clip(item, large, wanted) {
+  const key = `${item.mediaKey}@${large ? LARGE : SMALL}`;
+  if (!clips.has(key)) {
+    const job = new Promise((done, fail) => {
+      line[large ? 'unshift' : 'push']({ wanted, done, fail, run: () => fetchClip(item, large ? LARGE : SMALL) });
+      pump();
+    });
+    clips.set(key, job);
+    const forget = () => clips.delete(key);
+    job.then((c) => c ?? forget(), forget);
+    if (clips.size > 30) {
+      const [old, first] = clips.entries().next().value;
+      clips.delete(old);
+      first.then((c) => c && URL.revokeObjectURL(c.url), () => {});
+    }
+  }
+  return clips.get(key);
+}
+
+// Videos play only while they can be seen.
+const onScreen = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    target.visible = isIntersecting;
+    if (target.tagName === 'VIDEO') isIntersecting && !target.held ? target.play().catch(() => {}) : target.pause();
+    else if (isIntersecting) target.start();
+  }
+}, { threshold: 0.25 });
+
+async function play(item, img, large, onstate) {
+  if (img.starting) return;
+  img.starting = true;
+  onstate('Loading video…');
+  let got;
+  try {
+    got = await clip(item, large, () => img.isConnected && img.visible);
+  } catch (e) {
+    onStillOnly(img, onstate, e.message);
+    return;
+  }
+  img.starting = false;
+  if (!got || !img.isConnected) return;
+  const video = h('video', { muted: true, loop: true, playsInline: true, src: got.url, poster: img.src, 'aria-label': img.alt });
+  let shown = false;
+  video.addEventListener('loadeddata', () => {
+    if (shown || !img.isConnected) return;
+    shown = true;
+    onScreen.unobserve(img);
+    img.replaceWith(video);
+    onScreen.observe(video);
+    onstate(got.truncated ? 'Playing the first part.' : '', video);
+  });
+  video.addEventListener('error', () => {
+    // A cut-off file can end in an error instead of looping.
+    if (shown && got.truncated && video.currentTime > 1) {
+      video.load();
+      video.play().catch(() => {});
+    } else {
+      if (shown) video.replaceWith(img);
+      onStillOnly(img, onstate, 'This browser could not play the video.');
+    }
+  });
+}
+
+function onStillOnly(img, onstate, why) {
+  onScreen.unobserve(img);
+  img.title = why;
+  onstate(why);
+}
+
+/** Sound, pause and position for the video on the swipe card. */
+function videoControls(video) {
+  const pause = h('button', { onclick: () => {
+    video.held = !video.paused;
+    if (video.held) video.pause();
+    else video.play();
+    pause.textContent = video.held ? 'Play' : 'Pause';
+  } }, 'Pause');
+  const sound = h('button', { onclick: () => {
+    video.muted = !video.muted;
+    sound.textContent = video.muted ? 'Sound on' : 'Mute';
+  } }, 'Sound on');
+  const seek = h('input', { type: 'range', min: 0, max: 1, step: 0.001, value: 0, 'aria-label': 'Position in video' });
+  const length = () => (Number.isFinite(video.duration) ? video.duration : 0);
+  seek.addEventListener('input', () => { if (length()) video.currentTime = seek.value * length(); });
+  // The arrow keys belong to swiping.
+  seek.addEventListener('change', () => seek.blur());
+  video.addEventListener('timeupdate', () => { if (length()) seek.value = video.currentTime / length(); });
+  return [pause, sound, seek];
 }
 
 // ---------- data ----------
@@ -469,6 +600,7 @@ function swipeView() {
   const stage = h('div', { className: 'stage' }, h('span', { className: 'stamp t' }, 'Trash'), h('span', { className: 'stamp k' }, 'Keep'));
   const one = card.items[0];
   const trashLabel = h('span', {});
+  const videoBox = h('div', { className: 'video-box', role: 'status' });
   const label = () => {
     const n = card.items.length - picks.size;
     trashLabel.textContent = group ? (n ? `Trash ${n}` : 'Trash none') : 'Trash';
@@ -491,7 +623,9 @@ function swipeView() {
       paint();
       return btn;
     })));
-  } else stage.append(image(one, 1000, { now: true }));
+  } else stage.append(image(one, 1000, { now: true, onstate: (text, video) => {
+    videoBox.replaceChildren(...(video ? videoControls(video) : []), h('span', { className: 'muted' }, text));
+  } }));
   label();
   drag(stage, advance);
   act = advance;
@@ -508,6 +642,7 @@ function swipeView() {
       h('button', { onclick: () => go(`#grid/${card.kind}`) }, 'Show them all'),
       h('button', { className: 'quiet', onclick: () => { q.offered.add(card.kind); render(); } }, 'Not now')),
     stage,
+    !group && one.duration && videoBox,
     h('div', { className: 'facts' },
       group ? h('div', {}, 'Tap a photo to switch between keep and trash.') : h('div', {}, [one.name, day(one.ts), bytes(one.size ?? 0), one.duration && `${Math.round(one.duration / 1000)} s video`].filter(Boolean).join(', ')),
       card.why && h('div', {}, `Why you're asked: ${[...new Set(Object.values(card.why))].join(', ').toLowerCase()}.`),

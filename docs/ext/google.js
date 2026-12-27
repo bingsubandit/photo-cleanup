@@ -71,6 +71,49 @@ async function pageThumbs(urls) {
   );
 }
 
+/** Reads a video up to `cap` bytes. Tries each address until one gives a video. */
+async function readVideo(urls, cap) {
+  const errors = [];
+  for (const url of urls) {
+    const name = url.slice(url.lastIndexOf('=') + 1);
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 90000);
+    try {
+      const res = await fetch(url, { credentials: 'include', signal: stop.signal });
+      const type = (res.headers.get('content-type') ?? '').split(';')[0];
+      if (!res.ok || !/^video\/|^application\/octet-stream$/.test(type)) {
+        stop.abort();
+        errors.push(`${name}: ${res.ok ? type || 'no type' : `HTTP ${res.status}`}`);
+        continue;
+      }
+      const reader = res.body.getReader();
+      const parts = [];
+      let size = 0;
+      let truncated = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        size += value.length;
+        if (size >= cap) {
+          truncated = true;
+          stop.abort();
+          break;
+        }
+      }
+      const all = new Uint8Array(await new Blob(parts).arrayBuffer());
+      let text = '';
+      for (let i = 0; i < all.length; i += 32768) text += String.fromCharCode(...all.subarray(i, i + 32768));
+      return { data: btoa(text), type: type.startsWith('video/') ? type : 'video/mp4', truncated };
+    } catch (e) {
+      errors.push(`${name}: ${e.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { error: errors.join(', ') };
+}
+
 async function inTab(tabId, func, args = []) {
   const [res] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args });
   return res?.result ?? null;
@@ -152,15 +195,30 @@ export const freshThumb = async (acc, { key }) => {
   return d?.[0]?.[1]?.[0] ?? null;
 };
 
+function imageAddress(u) {
+  const url = new URL(u);
+  if (url.protocol !== 'https:' || !/(^|\.)(googleusercontent|google)\.com$/.test(url.hostname)) throw new GoogleError('Not a Google image address.', 'url');
+  return u;
+}
+
 export async function thumbs(acc, { urls, size }) {
   const px = Math.min(2000, Math.max(32, Math.round(Number(size)) || 200));
-  const safe = urls.slice(0, 60).map((u) => {
-    const url = new URL(u);
-    if (url.protocol !== 'https:' || !/(^|\.)(googleusercontent|google)\.com$/.test(url.hostname)) throw new GoogleError('Not a Google image address.', 'url');
-    return `${u}=w${px}-h${px}-k-no`;
-  });
+  const safe = urls.slice(0, 60).map((u) => `${imageAddress(u)}=w${px}-h${px}-k-no`);
   const { tabId } = await connect(acc);
   return (await inTab(tabId, pageThumbs, [safe])) ?? safe.map(() => null);
+}
+
+/** The start of a video. Small versions first; dv is the documented one, but large. */
+export async function video(acc, { url, cap }) {
+  const urls = ['m18', 'm22', 'dv'].map((f) => `${imageAddress(url)}=${f}`);
+  const limit = Math.min(16e6, Math.max(1e6, Number(cap) || 4e6));
+  const { tabId } = await connect(acc);
+  const inPage = await inTab(tabId, readVideo, [urls, limit]);
+  if (inPage?.data) return inPage;
+  // Google may redirect to a server the page can't read from. The extension can.
+  const direct = await readVideo(urls, limit);
+  if (direct.data) return direct;
+  throw new GoogleError(`Google did not send the video (${inPage?.error ?? 'no answer'}; ${direct.error}).`, 'video');
 }
 
 export const addToAlbum = (acc, mediaKeys, albumKey) => rpc(acc, 'E1Cajb', [mediaKeys, albumKey]);

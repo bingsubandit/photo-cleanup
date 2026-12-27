@@ -160,6 +160,44 @@ export function picture(key, size) {
   return c.toDataURL('image/jpeg', 0.9);
 }
 
+const films = new Map();
+/** Two seconds of the scene drifting by. */
+export function film(key) {
+  if (!films.has(key)) films.set(key, (async () => {
+    const still = new Image();
+    still.src = picture(key, 480);
+    await still.decode();
+    const c = document.createElement('canvas');
+    c.width = still.width;
+    c.height = still.height;
+    const ctx = c.getContext('2d');
+    const rec = new MediaRecorder(c.captureStream(24), { mimeType: 'video/webm' });
+    const parts = [];
+    rec.ondataavailable = (e) => parts.push(e.data);
+    const ended = new Promise((r) => { rec.onstop = r; });
+    rec.start();
+    const begin = performance.now();
+    await new Promise((r) => {
+      const timer = setInterval(() => {
+        const t = (performance.now() - begin) / 2000;
+        const x = Math.sin(t * Math.PI * 2) * c.width * 0.06;
+        ctx.drawImage(still, x - c.width * 0.08, -c.height * 0.08, c.width * 1.16, c.height * 1.16);
+        if (t >= 1) {
+          clearInterval(timer);
+          r();
+        }
+      }, 40);
+    });
+    rec.stop();
+    await ended;
+    const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    return { data: btoa(text), type: 'video/webm', truncated: false };
+  })());
+  return films.get(key);
+}
+
 export const library = { items, albums, found };
 
 let result = null;
@@ -176,6 +214,7 @@ export async function demoCall(op, a) {
     case 'album': return page(albums.find((x) => x.mediaKey === a.key).members);
     case 'search': return page(found[a.query] ?? []);
     case 'thumbs': return a.urls.map((u) => picture(u.slice(5), a.size));
+    case 'video': return film(a.url.slice(5));
     case 'plan': {
       const id = String(history.length + 1);
       history.unshift({ id, at: Date.now(), count: a.items.length, freed: a.items.reduce((s, i) => s + i.freed, 0), keys: a.items.map((i) => i.dedupKey) });

@@ -25,6 +25,8 @@ const trash = new Set();
 const added = [];
 let lib;
 const pics = new Map();
+const films = new Map();
+let noVideo = false;
 const raw = (i) => {
   const ext = {};
   if (i.favorite) ext[163238866] = [true];
@@ -41,6 +43,7 @@ const rpcs = {
   Z5xsfc: () => [lib.albums.map((a) => [a.mediaKey, ['x'], { 72930366: [null, a.title, [], a.count, a.shared] }]), null],
   snAcKc: ([key]) => [null, lib.albums.find((a) => a.mediaKey === key).members.map(raw), null, []],
   EzkLib: ([q]) => [rows(q === 'Favorites' ? lib.items.filter((i) => i.favorite) : (lib.found[q] ?? [])), null],
+  VrseUb: ([key]) => [raw(lib.items.find((i) => i.mediaKey === key))],
   zy0IHe: () => [lib.items.filter((i) => trash.has(i.dedupKey)).map(raw), null],
   XwAOJf: ([, mode, keys]) => (keys.forEach((k) => (mode === 1 ? trash.add(k) : trash.delete(k))), [[]]),
   E1Cajb: ([keys, album]) => (added.push([album, keys]), [[]]),
@@ -58,7 +61,10 @@ await ctx.route('https://photos.google.com/**', async (route) => {
   return route.fulfill({ contentType: 'application/json', body: `)]}'\n\n${data.length}\n${JSON.stringify([['wrb.fr', rpcid, data, null, null, null, 'generic']])}\n` });
 });
 await ctx.route('https://photos.fife.usercontent.google.com/**', (route) => {
-  const key = route.request().url().match(/pw\/(demo-\d+)=/)[1];
+  const [, key, format] = route.request().url().match(/pw\/(demo-\d+)=(.*)/);
+  // The smallest version is missing, as Google sometimes does.
+  if (format === 'm18' || (noVideo && /^(m22|dv)$/.test(format))) return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': 'https://photos.google.com', 'access-control-allow-credentials': 'true' } });
+  if (format === 'm22') return route.fulfill({ contentType: 'video/webm', body: films.get(key), headers: { 'access-control-allow-origin': 'https://photos.google.com', 'access-control-allow-credentials': 'true' } });
   return route.fulfill({ contentType: 'image/jpeg', body: pics.get(key), headers: { 'access-control-allow-origin': 'https://photos.google.com', 'access-control-allow-credentials': 'true' } });
 });
 await ctx.route(`${SITE}**`, async (route) => {
@@ -87,9 +93,11 @@ try {
   await page.goto(SITE);
   const dump = await page.evaluate(async () => {
     const d = await import('./js/demo.js');
-    return { lib: d.library, pics: d.library.items.map((i) => [i.mediaKey, d.picture(i.mediaKey, 200)]) };
+    const videos = d.library.items.filter((i) => i.duration);
+    return { films: await Promise.all(videos.map(async (i) => [i.mediaKey, (await d.film(i.mediaKey)).data])), lib: d.library, pics: d.library.items.map((i) => [i.mediaKey, d.picture(i.mediaKey, 200)]) };
   });
   lib = dump.lib;
+  dump.films.forEach(([k, data]) => films.set(k, Buffer.from(data, 'base64')));
   dump.pics.forEach(([k, url]) => pics.set(k, Buffer.from(url.split(',')[1], 'base64')));
 
   // Opened here because tabs the extension opens can load before the fake is in place.
@@ -170,6 +178,32 @@ try {
   assert.equal(trash.size, 21);
   assert.ok(['key-18', 'key-19', 'key-20'].every((k) => !trash.has(k)));
   console.log('ok  held-back copies can be binned together');
+
+  await page.click('text=Overview');
+  await page.click('[aria-label="Swipe through Large videos"]');
+  const playing = () => page.waitForFunction(() => {
+    const v = document.querySelector('.stage > video');
+    return v && !v.paused && v.muted && v.currentTime > 0.3;
+  });
+  await playing();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/video.png` });
+  await page.click('.video-box >> text=Pause');
+  assert.ok(await page.evaluate(() => document.querySelector('.stage > video').paused));
+  await page.keyboard.press('ArrowRight');
+  await page.waitForSelector('text=2 of 4');
+  await playing();
+  await page.click('text=Overview');
+  await page.click('[aria-label="Show Large videos as a grid"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.pick video')].filter((v) => v.currentTime > 0.2).length === 3);
+  console.log('ok  videos play by themselves in the swipe card and grid');
+
+  noVideo = true;
+  await page.reload();
+  await page.click('text=Overview');
+  await page.click('[aria-label="Swipe through Large videos"]');
+  await page.waitForSelector('.video-box >> text=Google did not send the video', { timeout: 20000 });
+  assert.equal(await page.locator('.stage > img').count(), 1);
+  console.log('ok  a video that fails keeps its still and says why');
 
   const local = await ctx.newPage();
   await local.goto(`chrome-extension://${ID}/index.html`);

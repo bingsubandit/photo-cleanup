@@ -48,29 +48,31 @@ ol.steps { padding-left: 1.3em; max-width: 65ch; } ol.steps li { margin-bottom: 
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; }
 figure { margin: 0; min-width: 0; }
-figure img, .pick img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--line); }
+figure :is(img, video), .pick :is(img, video) { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--line); }
 figcaption { font-size: .85rem; margin-top: 4px; overflow-wrap: anywhere; }
 .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
 .pair { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
 .pair > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.pair img { object-fit: contain; }
+.pair :is(img, video) { object-fit: contain; }
 .pair button { width: 100%; margin-top: 10px; }
 
 .pick { position: relative; padding: 0; border: 0; background: none; text-align: left; font-weight: 400; width: 100%; }
-.pick img { transition: opacity .15s; }
+.pick :is(img, video) { transition: opacity .15s; }
 .tag { position: absolute; top: 8px; left: 8px; padding: 2px 9px; border-radius: 6px; font-size: .8rem; font-weight: 700; background: var(--keep); color: var(--on-keep); }
 .pick.out .tag { background: var(--trash); color: var(--on-trash); }
-.pick.out img { opacity: .5; }
+.pick.out :is(img, video) { opacity: .5; }
 
 .swipe { max-width: 640px; margin: 0 auto; }
 .swipe-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .stage { position: relative; touch-action: none; user-select: none; cursor: grab; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
 .stage.dragging { cursor: grabbing; }
-.stage > img { display: block; width: 100%; height: min(56dvh, 560px); object-fit: contain; pointer-events: none; }
+.stage > :is(img, video) { display: block; width: 100%; height: min(56dvh, 560px); object-fit: contain; pointer-events: none; }
 .stage .grid { max-height: min(56dvh, 560px); overflow-y: auto; touch-action: pan-y; }
 .stamp { position: absolute; top: 26px; z-index: 1; padding: 4px 14px; border-radius: 8px; font-weight: 800; font-size: 1.2rem; opacity: 0; pointer-events: none; }
 .stamp.t { right: 26px; background: var(--trash); color: var(--on-trash); }
 .stamp.k { left: 26px; background: var(--keep); color: var(--on-keep); }
+.video-box { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; min-height: 44px; }
+.video-box input { flex: 1 1 140px; accent-color: var(--keep); }
 .facts { margin: 12px 2px 0; font-size: .92rem; overflow-wrap: anywhere; }
 .warn { color: var(--trash); font-weight: 600; }
 .controls { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; margin: 14px 0 6px; }
