@@ -4,7 +4,7 @@
 // Look:  { hash: [4 x 16-bit], grey: Uint8Array(1024), mean, sd, sharp } from looks.js
 
 export const CATEGORIES = {
-  copies: { label: 'Possible copies', hint: 'Looks the same, but the date, name or quality leaves some doubt.' },
+  copies: { label: 'Possible copies', hint: 'Looks the same, but something about them needs your eye.' },
   burst: { label: 'Similar shots', hint: 'Taken within a minute of each other.' },
   accident: { label: 'Blurry or black', hint: 'Out of focus, or nothing in the frame.' },
   screenshot: { label: 'Screenshots', hint: 'By file name, or because Google files them as screenshots.' },
@@ -44,14 +44,14 @@ export function difference(a, b) {
 const sameShape = (a, b) => pixels(a) && pixels(b) && Math.abs(Math.log((a.w * b.h) / (a.h * b.w))) < 0.02;
 const flat = (look) => look.sd < 8;
 
-/** Same picture, as far as a thumbnail can tell. */
-export function looksSame(a, b, looks) {
+/** Same picture, as far as a tiny thumbnail can tell. The loose version needs a closer look (see `hold`). */
+export function looksSame(a, b, looks, strict = false) {
   const la = looks.get(a.mediaKey);
   const lb = looks.get(b.mediaKey);
   if (!la || !lb || flat(la) || flat(lb) || !sameShape(a, b)) return false;
   if (!!a.duration !== !!b.duration || (a.duration && Math.abs(a.duration - b.duration) > 1000)) return false;
   const d = difference(la, lb);
-  return d.avg <= 4 && d.max <= 28;
+  return strict ? d.avg <= 4 && d.max <= 28 : d.avg <= 6 && d.max <= 45;
 }
 
 export function rank(a, b) {
@@ -64,20 +64,44 @@ export function rank(a, b) {
   );
 }
 
-/** True when `copy` can go without asking because `keep` is the same photo in better quality. */
-export function isSafeCopy(copy, keep, ctx) {
-  const { looks, albums, sensitive } = ctx;
-  if (!copy.owned || !keep.owned || copy.dedupKey === keep.dedupKey) return false;
-  if (copy.favorite || copy.duration || keep.duration || (copy.live && !keep.live)) return false;
-  if (copy.description || copy.fullDescription || copy.archived !== keep.archived) return false;
-  if (sensitive.has(copy.dedupKey)) return false;
-  if ((albums.get(copy.dedupKey) ?? []).some((a) => a.shared)) return false;
-  if (Math.abs(copy.ts - keep.ts) > 1000) return false;
-  if (!stem(copy.name) || stem(copy.name) !== stem(keep.name)) return false;
-  if (!copy.size || !keep.size || !looksSame(copy, keep, looks)) return false;
-  const smaller = pixels(copy) <= pixels(keep) * 0.9 && copy.size <= keep.size;
-  const squeezed = pixels(copy) === pixels(keep) && copy.size <= keep.size * 0.9;
-  return smaller || squeezed;
+export const CHECK = 'Not compared up close yet';
+export const pairKey = (copy, keep) => `${copy.mediaKey}|${keep.mediaKey}`;
+const edited = (name) => stem(name).replace(/([-_ ](edited|edit|bearbeitet|collage|effects|bw)|~\d+)+$/, '');
+
+/** Same name, same second: a copy without any further proof. */
+function obvious(copy, keep, looks) {
+  const sameName = stem(copy.name) && stem(copy.name) === stem(keep.name);
+  return !!sameName && !copy.duration && Math.abs(copy.ts - keep.ts) <= 1000 && looksSame(copy, keep, looks, true);
+}
+
+/**
+ * Why `copy` can't go without asking, or null when it can.
+ * CHECK means the two pictures must first be compared in detail; ctx.checked holds the outcomes.
+ */
+export function hold(copy, keep, ctx) {
+  const { looks, albums, sensitive, checked = new Map() } = ctx;
+  if (!looksSame(copy, keep, looks)) return 'Only roughly alike';
+  if (copy.favorite) return 'Both are favourites';
+  if ((albums.get(copy.dedupKey) ?? []).some((a) => a.shared)) return 'In a shared album';
+  if (sensitive.has(copy.dedupKey)) return 'Might be an ID, warranty or tax paper';
+  if (pixels(copy) > pixels(keep) || (pixels(copy) === pixels(keep) && copy.size > keep.size)) return 'The favourite is the lower-quality one';
+  if (copy.live && !keep.live) return 'Only this copy has motion';
+  if (keep.archived && !copy.archived) return 'The better one is archived';
+  const text = (i) => i.fullDescription || i.description || '';
+  if (text(copy) && text(copy) !== text(keep)) return 'Only this copy has its description';
+  if (stem(copy.name) !== stem(keep.name) && edited(copy.name) === edited(keep.name)) return 'One is an edited version';
+
+  if (obvious(copy, keep, looks)) return null;
+  const sameSize = pixels(copy) === pixels(keep);
+  if (sameSize && copy.size && copy.size === keep.size && looksSame(copy, keep, looks, true)) return null;
+  // Two shots seconds apart can be near-identical, and only one of them may have the open eyes.
+  const gap = Math.abs(copy.ts - keep.ts);
+  if (sameSize && gap > 0 && gap <= 60e3 && stem(copy.name) !== stem(keep.name)) return 'May be two shots in a row';
+  // A video's thumbnail says little about the rest of it.
+  if (copy.duration && Math.abs(copy.duration - keep.duration) > 100) return 'Video lengths differ slightly';
+  const verdict = checked.get(pairKey(copy, keep));
+  if (verdict === undefined) return CHECK;
+  return verdict ? null : 'Small details differ';
 }
 
 function bitsApart(a, b) {
@@ -159,8 +183,9 @@ export function categoryOf(item, { looks, found, cutoff }) {
 }
 
 /**
- * Sorts a library into { auto: [{ item, keep }], cards: [{ id, kind, items, best }] }.
- * ctx: { looks: Map, albums: Map<dedupKey, album[]>, sensitive: Set, found: {kind: Set}, months }
+ * Sorts a library into { auto: [{ item, keep }], cards: [{ id, kind, items, best }], toCheck: [{ item, keep }] }.
+ * ctx: { looks: Map, albums: Map<dedupKey, album[]>, sensitive: Set, found: {kind: Set}, months,
+ *        checked: Map<pairKey, boolean>, settled: Set<card id>, apart: Set<dedupKey>[] }
  */
 export function analyze(library, ctx, now = Date.now()) {
   const cutoff = now - (ctx.months ?? 6) * MONTH;
@@ -171,20 +196,32 @@ export function analyze(library, ctx, now = Date.now()) {
   const cards = [];
   const used = new Set();
 
+  const toCheck = [];
+  const { settled = new Set(), apart = [] } = ctx;
   for (const group of cluster(unique, findPairs(unique, ctx.looks))) {
     group.sort(rank);
     const [keep, ...rest] = group;
+    const id = `copies:${keep.dedupKey}`;
     const unsure = [];
+    const why = {};
     for (const item of rest) {
-      if (isSafeCopy(item, keep, ctx)) {
+      let reason = hold(item, keep, ctx);
+      // What someone chose to keep stays kept, whatever the rules say now.
+      const chosen = apart.some((keys) => keys.has(item.dedupKey) && keys.has(keep.dedupKey));
+      if (chosen || (settled.has(id) && !obvious(item, keep, ctx.looks))) reason = 'You kept both';
+      if (reason === null) {
         auto.push({ item, keep });
         used.add(item);
-      } else unsure.push(item);
+        continue;
+      }
+      if (reason === CHECK) toCheck.push({ item, keep });
+      unsure.push(item);
+      why[item.dedupKey] = reason;
     }
     if (unsure.length) {
       const items = [keep, ...unsure];
       items.forEach((i) => used.add(i));
-      cards.push({ id: `copies:${keep.dedupKey}`, kind: 'copies', items, best: keep.dedupKey });
+      cards.push({ id, kind: 'copies', items, best: keep.dedupKey, why });
     }
   }
 
@@ -205,5 +242,5 @@ export function analyze(library, ctx, now = Date.now()) {
   const gain = (c) => c.items.reduce((s, i) => s + (i.dedupKey === c.best ? 0 : i.freed || 0), 0);
   cards.forEach((c) => (c.gain = gain(c)));
   cards.sort((a, b) => b.gain - a.gain);
-  return { auto, cards };
+  return { auto, cards, toCheck };
 }

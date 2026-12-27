@@ -1,6 +1,6 @@
 import { all } from '../ext/google.js';
-import { SEARCHES } from './analyze.js';
-import { measure } from './looks.js';
+import { pairKey, SEARCHES } from './analyze.js';
+import { compare, isSamePicture, measure } from './looks.js';
 
 const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
 
@@ -74,4 +74,36 @@ export async function readLooks(call, account, items, looks, { save, progress, s
   };
   await Promise.all([next(), next(), next()]);
   return failed;
+}
+
+/** Compares likely copies at a larger size. Pairs that can't be loaded stay unchecked. */
+export async function checkPairs(call, account, pairs, checked, { save, progress, stopped }) {
+  const work = chunks(pairs, 12);
+  let n = 0;
+  const load = (items) => call('thumbs', { account, urls: items.map((i) => i.thumb), size: 400 });
+  const next = async () => {
+    for (let part = work.shift(); part && !stopped(); part = work.shift()) {
+      const items = [...new Set(part.flatMap((p) => [p.item, p.keep]))];
+      const urls = await load(items);
+      // Google's image addresses expire, so ask for new ones where needed.
+      const expired = items.filter((_, i) => !urls[i]);
+      await Promise.all(expired.map(async (i) => {
+        i.thumb = (await call('freshThumb', { account, key: i.mediaKey }).catch(() => null)) ?? i.thumb;
+      }));
+      const again = expired.length ? await load(expired) : [];
+      const pictures = new Map(items.map((i, at) => [i, urls[at]]));
+      expired.forEach((i, at) => pictures.set(i, again[at]));
+      const fresh = [];
+      for (const { item, keep } of part) {
+        if (!pictures.get(item) || !pictures.get(keep)) continue;
+        const result = await compare(pictures.get(item), pictures.get(keep)).catch(() => null);
+        if (result) fresh.push([pairKey(item, keep), isSamePicture(result)]);
+      }
+      fresh.forEach(([k, v]) => checked.set(k, v));
+      await save();
+      n += part.length;
+      progress(`Comparing likely copies: ${n.toLocaleString('en')} of ${pairs.length.toLocaleString('en')}`, n / pairs.length);
+    }
+  };
+  await Promise.all([next(), next()]);
 }

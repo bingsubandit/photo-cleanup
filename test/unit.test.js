@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, stem } from '../docs/js/analyze.js';
+import { analyze, pairKey, stem } from '../docs/js/analyze.js';
 import { execute } from '../docs/ext/execute.js';
 import { all } from '../docs/ext/google.js';
 import { libraryItem } from '../docs/ext/parse.js';
@@ -35,17 +35,45 @@ test('a smaller copy with the same picture, name and time goes automatically', (
 
 for (const [why, copy, ctx] of [
   ['a favourite', { favorite: true }],
-  ['a different name', { name: 'IMG_2.jpg' }],
   ['an edited name', { name: 'IMG_1-edited.jpg' }],
-  ['a different time', { ts: TAKEN + 5000 }],
   ['a description', { description: 'Grandma' }],
-  ['a missing size', { size: null }],
-  ['equal quality', { w: 4000, h: 3000, size: 5e6 }],
   ['a live photo with a still original', { live: true }],
-  ['an archived copy', { archived: true }],
   ['a shared album', {}, (i) => ({ albums: new Map([[i[1].dedupKey, [{ key: 'a', shared: true }]]]) })],
   ['a sensitive search hit', {}, (i) => ({ sensitive: new Set([i[1].dedupKey]) })],
 ]) test(`never automatic: ${why}`, () => assert.equal(pair(copy, ctx).auto.length, 0));
+
+// These need the detailed comparison first, and its answer decides.
+for (const [what, copy] of [
+  ['renamed', { name: 'IMG-20240101-WA0001.jpg' }],
+  ['saved on another day', { name: 'photo.jpg', ts: TAKEN + 40 * 864e5 }],
+  ['the same quality', { w: 4000, h: 3000, size: 4.9e6, name: 'x.jpg' }],
+  ['without a known size', { size: null, name: 'x.jpg' }],
+]) test(`a copy that is ${what} goes once compared`, () => {
+  const items = [photo(), photo({ ...small, ...copy })];
+  const looks = [look(), look()];
+  const first = run(items, looks);
+  assert.equal(first.auto.length, 0);
+  assert.equal(first.toCheck.length, 1);
+  const key = pairKey(items[1], items[0]);
+  assert.equal(run(items, looks, { checked: new Map([[key, true]]) }).auto.length, 1);
+  const no = run(items, looks, { checked: new Map([[key, false]]) });
+  assert.equal(no.auto.length + no.toCheck.length, 0);
+  assert.equal(no.cards.length, 1);
+});
+test('an identical upload goes without a comparison', () => {
+  assert.equal(pair({ w: 4000, h: 3000, size: 5e6, name: 'other.jpg', ts: TAKEN + 9e8 }).auto.length, 1);
+});
+test('two shots seconds apart are never automatic', () => {
+  const r = pair({ w: 4000, h: 3000, size: 4.9e6, name: 'IMG_2.jpg', ts: TAKEN + 3000 });
+  assert.equal(r.auto.length + r.toCheck.length, 0);
+});
+test('photos someone chose to keep together stay together', () => {
+  const items = [photo(), photo({ ...small, name: 'x.jpg' })];
+  const checked = new Map([[pairKey(items[1], items[0]), true]]);
+  const looks = [look(), look()];
+  assert.equal(run(items, looks, { checked, settled: new Set([`copies:${items[0].dedupKey}`]) }).auto.length, 0);
+  assert.equal(run(items, looks, { checked, apart: [new Set(items.map((i) => i.dedupKey))] }).auto.length, 0);
+});
 
 test('photos of other people are never suggested', () => {
   const r = pair({ owned: false });

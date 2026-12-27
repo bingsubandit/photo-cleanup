@@ -5,6 +5,7 @@
   "scripts": {
     "start": "python3 -m http.server 8080 -d docs",
     "test": "node --test test/unit.test.js",
-    "test:e2e": "node test/e2e.js"
+    "test:e2e": "node test/e2e.js",
+    "package": "rm -rf dist && mkdir -p dist && cp -r docs dist/photo-cleanup && rm dist/photo-cleanup/.nojekyll && cp NOTICE dist/photo-cleanup/ && cd dist && zip -qr photo-cleanup.zip photo-cleanup"
   }
 }

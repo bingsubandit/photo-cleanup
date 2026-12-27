@@ -9,10 +9,12 @@ Google's official API can't read or delete an existing library, so this has two 
 
 ## Set up
 
-1. Download this repository (Code > Download ZIP) and unzip it.
-2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `docs` folder.
+1. Download `photo-cleanup.zip` from the [latest release](https://github.com/bingsubandit/photo-cleanup/releases/latest) and unzip it.
+2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the unzipped `photo-cleanup` folder.
 3. Open [Google Photos](https://photos.google.com) and sign in.
 4. Click the extension's icon to open the app, then **Connect** and **Scan**.
+
+**Updating:** replace the files in that same folder with the new ones, then press the reload arrow on the extension's card in `chrome://extensions`. Don't remove the extension, because that deletes your scan and decisions.
 
 To use the website instead, turn on GitHub Pages: Settings > Pages > Deploy from a branch > `main`, folder `/docs`. It is then at <https://bingsubandit.github.io/photo-cleanup/>, and `?demo` shows it with made-up photos. The website is public even if this repository is private, but it holds no photos. The website and the extension's own copy keep separate scans, so stick to one.
 
@@ -21,7 +23,7 @@ To use the website instead, turn on GitHub Pages: Settings > Pages > Deploy from
 - Photos only go to trash. Nothing here empties it.
 - Every batch needs a click in the extension's own window. The web page can't trash anything itself.
 - The first batch stops at 10 photos, so you can check the result.
-- Only one kind is trashed without a decision per photo, once you approve a sample: copies with the same picture, name and time as a better original.
+- Only one kind is trashed without a decision per photo, once you approve a sample: copies of an equal or better original. Unless the name and time or the exact file size already match, the two pictures are compared in detail first. Edits, crops, changed text and shots taken seconds apart still go to you.
 - Favourites, photos in shared albums, and possible IDs, warranties or tax papers are never in that group.
 - A kept copy joins the albums of the copy it replaces.
 - A photo counts as trashed only once it shows up in Google's trash. **History** restores a batch.
@@ -42,6 +44,9 @@ Plain JavaScript, no build step.
 npm start
 npm test
 npm run test:e2e
+npm run package
 ```
+
+`npm run package` writes the release file, `dist/photo-cleanup.zip`.
 
 The end-to-end test needs Playwright with Chromium. It loads the real extension against a fake Google Photos.

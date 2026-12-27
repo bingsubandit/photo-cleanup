@@ -99,7 +99,7 @@ try {
   await page.click('text=Connect to Google Photos');
   await page.click('text=Scan my library');
   await page.waitForSelector('text=Your call', { timeout: 30000 });
-  assert.match(await page.innerText('main'), /14 smaller or more compressed/);
+  assert.match(await page.innerText('main'), /17 with an equal or better original/);
   console.log('ok  website connects and scans through the extension');
 
   const refused = await page.evaluate((id) => chrome.runtime.sendMessage(id, { op: 'moveToTrash', args: {} }), ID);
@@ -119,8 +119,8 @@ try {
   console.log('ok  first batch stops at 10');
 
   await approve(page);
-  await toast(page, '4 photos in trash');
-  assert.equal(trash.size, 14);
+  await toast(page, '7 photos in trash');
+  assert.equal(trash.size, 17);
   assert.deepEqual(new Set(added.flatMap(([, k]) => k)), new Set(['demo-1', 'demo-2', 'demo-3']));
   assert.ok(lib.items.filter((i) => trash.has(i.dedupKey)).every((i) => i.w === 1600));
   console.log('ok  only the small copies went, and originals joined their albums');
@@ -143,13 +143,13 @@ try {
   await page.click('text=Bin (1)');
   await approve(page);
   await toast(page, '1 photo in trash');
-  assert.equal(trash.size, 15);
+  assert.equal(trash.size, 18);
   console.log('ok  keyboard, drag and undo');
 
   await page.click('text=History');
   await page.click('button:text-is("Restore") >> nth=0');
   await toast(page, '1 photo restored');
-  assert.equal(trash.size, 14);
+  assert.equal(trash.size, 17);
   console.log('ok  restore');
 
   const local = await ctx.newPage();

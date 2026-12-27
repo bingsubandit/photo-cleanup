@@ -1,18 +1,19 @@
 import { call, isDemo } from './bridge.js';
 import { analyze, CATEGORIES } from './analyze.js';
-import { readLibrary, readLooks } from './scan.js';
+import { checkPairs, readLibrary, readLooks } from './scan.js';
 import { openStore } from './db.js';
 import { bytes, day, plural } from './format.js';
 
 const DAY = 864e5;
 const MAX_PLAN = 2000;
+const RULES = 2; // raise when more goes automatically, so an old approval doesn't cover it
 const view = document.getElementById('view');
 
 const s = {
   account: null, store: null, error: null,
   library: null, looks: new Map(), decisions: new Map(),
-  auto: [], cards: [], byKey: new Map(),
-  settings: { months: 6, autoApproved: false, kept: [] }, // kept: never suggest these again
+  auto: [], cards: [], toCheck: [], checked: new Map(), byKey: new Map(),
+  settings: { months: 6, autoApproved: false, kept: [], apart: [] }, // kept: never suggest these again. apart: groups kept side by side.
   scanning: null, applying: false, session: null,
 };
 
@@ -109,11 +110,15 @@ const saveSettings = () => saveMeta('settings', s.settings);
 function refresh() {
   if (!s.library) return;
   const kept = new Set(s.settings.kept);
-  const { auto, cards } = analyze(s.library.items.filter((i) => !kept.has(i.dedupKey)), {
+  const apart = [...s.settings.apart, ...[...s.decisions.values()].filter((d) => d.action === 'done' && d.kept?.length > 1).map((d) => d.kept)];
+  const settled = new Set([...s.decisions].filter(([, d]) => d.action === 'done').map(([id]) => id));
+  const { auto, cards, toCheck } = analyze(s.library.items.filter((i) => !kept.has(i.dedupKey)), {
     looks: s.looks, albums: s.library.albums, sensitive: s.library.sensitive, found: s.library.found, months: s.settings.months,
+    checked: s.checked, settled, apart: apart.map((keys) => new Set(keys)),
   });
   s.auto = auto;
   s.cards = cards;
+  s.toCheck = toCheck;
   s.byKey = new Map(s.library.items.map((i) => [i.dedupKey, i]));
 }
 
@@ -136,7 +141,7 @@ function bin() {
       },
     });
   };
-  if (s.settings.autoApproved) for (const { item, keep } of s.auto) add(item, 'Lower-quality copy', keep, 'auto');
+  if (s.settings.autoApproved) for (const { item, keep } of s.auto) add(item, 'Copy', keep, 'auto');
   for (const [id, d] of s.decisions) {
     if (d.action !== 'done') continue;
     const keep = s.byKey.get(d.keeper) ?? null;
@@ -148,7 +153,7 @@ function bin() {
 async function decide(card, action, trash = []) {
   const kept = card.items.filter((i) => !trash.includes(i.dedupKey));
   const best = kept.find((i) => i.dedupKey === card.best) ?? kept[0];
-  const d = { action, trash, kind: card.kind, keeper: best?.dedupKey ?? null, size: card.items.length, at: Date.now() };
+  const d = { action, trash, kept: kept.map((i) => i.dedupKey), kind: card.kind, keeper: best?.dedupKey ?? null, size: card.items.length, at: Date.now() };
   s.decisions.set(card.id, d);
   await s.store.put('decisions', [[card.id, d]]);
 }
@@ -167,18 +172,24 @@ async function connect(open) {
     if (account !== s.account) {
       s.account = account;
       s.store = await openStore(account);
-      const [library, settings, looks, decisions] = await Promise.all([s.store.get('meta', 'library'), s.store.get('meta', 'settings'), s.store.map('looks'), s.store.map('decisions')]);
-      Object.assign(s, { library: library ?? null, looks, decisions });
+      const [library, settings, looks, decisions, checked] = await Promise.all([s.store.get('meta', 'library'), s.store.get('meta', 'settings'), s.store.map('looks'), s.store.map('decisions'), s.store.get('meta', 'checked')]);
+      Object.assign(s, { library: library ?? null, looks, decisions, checked: checked ?? new Map() });
       Object.assign(s.settings, settings);
+      if (s.settings.rules !== RULES) {
+        Object.assign(s.settings, { rules: RULES, autoApproved: false });
+        await saveSettings();
+      }
       refresh();
     }
   } catch (e) {
     s.error = e;
   }
   render();
+  if (!s.error && s.toCheck.length) scan('check');
 }
 
-async function scan(full) {
+/** full: everything. looks: photos not seen yet. check: only compare likely copies. */
+async function scan(mode) {
   if (s.scanning || s.applying) return;
   s.scanning = { text: 'Starting…', part: null, stop: false };
   render();
@@ -190,7 +201,7 @@ async function scan(full) {
     if (bar && part !== null) bar.value = part;
   };
   try {
-    if (full) {
+    if (mode === 'full') {
       const library = await readLibrary(call, s.account, progress);
       await saveMeta('library', library);
       s.library = library;
@@ -198,12 +209,22 @@ async function scan(full) {
       s.settings.autoApproved = false;
       await saveSettings();
     }
-    const failed = await readLooks(call, s.account, s.library.items, s.looks, {
-      progress, stopped: () => s.scanning.stop, save: (rows) => s.store.put('looks', rows),
+    const stopped = () => s.scanning.stop;
+    const failed = mode === 'check' ? 0 : await readLooks(call, s.account, s.library.items, s.looks, {
+      progress, stopped, save: (rows) => s.store.put('looks', rows),
     });
     progress('Sorting…', 1);
     await new Promise((r) => setTimeout(r, 30));
     refresh();
+    const before = s.auto.length;
+    if (s.toCheck.length && !stopped()) {
+      await checkPairs(call, s.account, s.toCheck, s.checked, { progress, stopped, save: () => saveMeta('checked', s.checked) });
+      refresh();
+    }
+    if (s.auto.length > before && s.settings.autoApproved) {
+      s.settings.autoApproved = false;
+      await saveSettings();
+    }
     if (failed) toast(`${plural(failed, 'photo')} could not be previewed. They are left alone unless Google's search or the file name picks them up.`);
   } catch (e) {
     toast(e.message);
@@ -227,9 +248,9 @@ function connectView() {
     h('p', {}, 'Finds duplicates, old screenshots, receipts and bad shots. Your photos stay in this browser, and nothing goes to trash until you confirm it.'),
     s.error && h('p', { className: 'note', role: 'alert' }, s.error.message),
     missing && h('ol', { className: 'steps' },
-      h('li', {}, 'On a computer, download the project from GitHub (Code, then Download ZIP) and unzip it.'),
+      h('li', {}, 'On a computer, download photo-cleanup.zip from ', h('a', { href: 'https://github.com/bingsubandit/photo-cleanup/releases/latest', target: '_blank', rel: 'noopener' }, 'the latest release'), ' and unzip it.'),
       h('li', {}, 'In Chrome, open chrome://extensions and turn on Developer mode.'),
-      h('li', {}, 'Choose Load unpacked and pick the docs folder.'),
+      h('li', {}, 'Choose Load unpacked and pick the unzipped photo-cleanup folder.'),
       h('li', {}, 'Open Google Photos in a tab, sign in, then come back and connect.')),
     h('div', { className: 'row' },
       h('button', { className: 'primary', onclick: () => connect(true) }, 'Connect to Google Photos'),
@@ -253,7 +274,7 @@ function homeView() {
   if (!s.library) return [
     h('h1', {}, 'Ready to scan'),
     h('p', {}, `Connected as ${s.account}. The first scan looks at every photo, so a big library takes a while. You can pause and carry on later.`),
-    scanPanel() ?? h('button', { className: 'primary', onclick: () => scan(true) }, 'Scan my library'),
+    scanPanel() ?? h('button', { className: 'primary', onclick: () => scan('full') }, 'Scan my library'),
   ];
 
   const waitingCards = undecided();
@@ -262,6 +283,9 @@ function homeView() {
   const cardGain = waitingCards.reduce((n, c) => n + c.gain, 0);
   const unseen = s.library.items.filter((i) => i.thumb && !s.looks.has(i.mediaKey)).length;
   const kinds = Object.entries(CATEGORIES).map(([kind, c]) => ({ kind, ...c, cards: undecided(kind) })).filter((k) => k.cards.length);
+  const held = {};
+  for (const c of undecided('copies')) for (const why of Object.values(c.why)) held[why] = (held[why] ?? 0) + 1;
+  const reasons = Object.entries(held).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${why}: ${n.toLocaleString('en')}`).join('. ');
   const start = (label, session) => h('button', { onclick: () => startSession(session) }, label);
 
   return [
@@ -269,9 +293,9 @@ function homeView() {
     h('p', { className: 'muted' }, `${plural(s.library.items.length, 'item')} scanned on ${day(s.library.scannedAt)} for ${s.account}. Photos that don't count towards your storage add nothing to the total.`),
     scanPanel(),
     s.auto.length > 0 && [
-      h('h2', {}, 'Lower-quality copies'),
+      h('h2', {}, 'Copies'),
       h('ul', { className: 'list' }, h('li', {},
-        h('span', { className: 'grow' }, h('strong', {}, `${s.auto.length.toLocaleString('en')} smaller or more compressed`),
+        h('span', { className: 'grow' }, h('strong', {}, `${s.auto.length.toLocaleString('en')} with an equal or better original`),
           h('span', { className: 'muted' }, s.settings.autoApproved ? 'Approved and waiting in the bin.' : 'Check a sample, then they all go in one step.')),
         h('span', { className: 'num' }, bytes(autoGain)),
         h('button', { className: s.settings.autoApproved ? '' : 'primary', onclick: () => go('#copies') }, s.settings.autoApproved ? 'View' : 'Check a sample'))),
@@ -280,7 +304,7 @@ function homeView() {
       h('h2', {}, 'Your call'),
       h('div', { className: 'row' }, start('50 swipes', { limit: 50 }), start('Free 1 GB', { goal: 1e9 }), start('Go through everything', {})),
       h('ul', { className: 'list' }, kinds.map((k) => h('li', {},
-        h('span', { className: 'grow' }, h('strong', {}, k.label), h('span', { className: 'muted' }, k.hint)),
+        h('span', { className: 'grow' }, h('strong', {}, k.label), h('span', { className: 'muted' }, k.kind === 'copies' ? reasons : k.hint)),
         h('span', { className: 'num' }, k.cards.length.toLocaleString('en')),
         h('span', { className: 'num muted' }, bytes(k.cards.reduce((n, c) => n + c.gain, 0))),
         h('button', { onclick: () => startSession({ kind: k.kind }), 'aria-label': `Swipe through ${k.label}` }, 'Swipe'),
@@ -293,8 +317,9 @@ function homeView() {
         h('select', { onchange: async (e) => { s.settings.months = Number(e.target.value); await saveSettings(); refresh(); render(); } },
           [[1, '1 month'], [6, '6 months'], [12, '1 year'], [24, '2 years']].map(([v, t]) => h('option', { value: v, selected: v === s.settings.months }, t))))),
     !s.scanning && h('div', { className: 'row' },
-      unseen > 0 && h('button', { onclick: () => scan(false) }, `Carry on (${unseen.toLocaleString('en')} photos not looked at)`),
-      h('button', { onclick: () => scan(true) }, 'Scan again')),
+      s.toCheck.length > 0 && h('button', { onclick: () => scan('check') }, `Compare ${s.toCheck.length.toLocaleString('en')} likely copies`),
+      unseen > 0 && h('button', { onclick: () => scan('looks') }, `Carry on (${unseen.toLocaleString('en')} photos not looked at)`),
+      h('button', { onclick: () => scan('full') }, 'Scan again')),
   ];
 }
 
@@ -312,10 +337,10 @@ function copiesView() {
     refresh();
     render();
   };
-  const side = (label, i) => h('figure', {}, image(i, 400), h('figcaption', {}, h('strong', {}, label), h('br'), `${i.w} × ${i.h}, ${bytes(i.size)}`));
+  const side = (label, i) => h('figure', {}, image(i, 400), h('figcaption', {}, h('strong', {}, label), h('br'), `${i.w} × ${i.h}, ${bytes(i.size ?? 0)}`, h('br'), i.name || day(i.ts)));
   return [
     h('h1', {}, approved ? 'These copies are in the bin' : 'Do these matches look right?'),
-    h('p', {}, `Each pair has the same picture, name and time, and the copy is smaller or more compressed. ${sample.all || s.auto.length <= 12 ? '' : `This is a random 12 of ${s.auto.length.toLocaleString('en')}. `}Favourites and anything in a shared album are left out.`),
+    h('p', {}, `Each pair shows the same picture, and the one to keep is as good or better. ${sample.all || s.auto.length <= 12 ? '' : `This is a random 12 of ${s.auto.length.toLocaleString('en')}. `}Favourites and anything in a shared album are left out.`),
     h('div', { className: 'pairs' }, pairs.map(({ item, keep }) => h('div', { className: 'pair' },
       h('div', {}, side('Keep', keep), side('Trash', item)),
       h('button', { onclick: () => keepBoth(item) }, 'Keep both')))),
@@ -418,6 +443,7 @@ function swipeView() {
     stage,
     h('div', { className: 'facts' },
       group ? h('div', {}, 'Tap a photo to switch between keep and trash.') : h('div', {}, [one.name, day(one.ts), bytes(one.size ?? 0), one.duration && `${Math.round(one.duration / 1000)} s video`].filter(Boolean).join(', ')),
+      card.why && h('div', {}, `Why you're asked: ${[...new Set(Object.values(card.why))].join(', ').toLowerCase()}.`),
       card.gain === 0 && h('div', { className: 'muted' }, "Doesn't count towards your storage."),
       names.length > 0 && h('div', {}, `In album: ${names.join(', ')}`),
       shared && h('div', { className: 'warn' }, 'In a shared album. Others lose it too.'),
@@ -546,6 +572,8 @@ async function settle({ done, skipped, held, error }) {
   s.library.items = s.library.items.filter((i) => !gone.has(i.dedupKey));
   await saveMeta('library', s.library);
   s.settings.kept.push(...skipped.filter((x) => x.final).map((x) => x.key));
+  await saveSettings();
+  s.settings.apart.push(...[...s.decisions.values()].filter((d) => d.trash.length && d.kept?.length > 1).map((d) => d.kept));
   await saveSettings();
   const finished = [...s.decisions].filter(([, d]) => d.trash.length && d.trash.every((k) => gone.has(k) || s.settings.kept.includes(k))).map(([id]) => id);
   finished.forEach((id) => s.decisions.delete(id));

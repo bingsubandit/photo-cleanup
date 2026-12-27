@@ -16,10 +16,42 @@ function draw(img, w, h) {
   return c;
 }
 
-export async function measure(dataUrl) {
+function decode(dataUrl) {
   const [head, body] = dataUrl.split(',');
   const raw = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
-  const img = await createImageBitmap(new Blob([raw], { type: head.slice(5).split(';')[0] }));
+  return createImageBitmap(new Blob([raw], { type: head.slice(5).split(';')[0] }));
+}
+
+/** Largest and average colour difference between two pictures, over 8 x 8 pixel blocks. */
+export async function compare(urlA, urlB) {
+  const [a, b] = await Promise.all([decode(urlA), decode(urlB)]);
+  const k = 256 / Math.max(a.width, a.height);
+  const w = Math.max(8, Math.round(a.width * k));
+  const h = Math.max(8, Math.round(a.height * k));
+  const [pa, pb] = [a, b].map((img) => draw(img, w, h).getContext('2d').getImageData(0, 0, w, h).data);
+  a.close();
+  b.close();
+  const across = Math.ceil(w / 8);
+  const sums = new Float64Array(across * Math.ceil(h / 8));
+  const counts = new Uint32Array(sums.length);
+  let total = 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const d = (Math.abs(pa[i] - pb[i]) + Math.abs(pa[i + 1] - pb[i + 1]) + Math.abs(pa[i + 2] - pb[i + 2])) / 3;
+      const block = (y >> 3) * across + (x >> 3);
+      sums[block] += d;
+      counts[block]++;
+      total += d;
+    }
+  return { avg: total / (w * h), worst: Math.max(...sums.map((s, i) => s / counts[i])) };
+}
+
+// Measured on real photos: recompressed copies reach 2.3 and 5. Edits, crops and changed text start at 10 for the worst block.
+export const isSamePicture = ({ avg, worst }) => avg <= 4 && worst <= 9;
+
+export async function measure(dataUrl) {
+  const img = await decode(dataUrl);
 
   const small = draw(img, SIDE, SIDE);
   const grey = greys(small, SIDE, SIDE);
