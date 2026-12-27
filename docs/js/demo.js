@@ -134,6 +134,7 @@ for (let i = 1; i <= 14; i++) {
   if (i < 4) albums[0].members.push(copy);
 }
 for (let i = 3; i <= 5; i++) add('scene', i + 10, { item: { name: `IMG-20240${i}01-WA000${i}.jpg`, w: 1600, h: 1200, size: 3e5 } });
+for (let i = 18; i <= 20; i++) add('scene', i, { item: { ts: items[i - 1].ts + 3000, name: `NEXT_${i}.jpg`, size: 2e6 } });
 for (let b = 0; b < 3; b++) for (let i = 0; i < 4; i++) add('scene', 40 + b, { shift: i * 0.012, blur: i === 2 ? 0.006 : 0, item: { name: `BURST_${b}${i}.jpg`, ts: NOW - (300 + b) * DAY + i * 2000 } });
 for (let i = 0; i < 12; i++) found.Screenshots.push(add('screen', 60 + i, { item: { name: `Screenshot_${60 + i}.png`, size: 9e5 + i * 5e4 } }));
 for (let i = 0; i < 6; i++) found.Receipts.push(add('receipt', 80 + i));

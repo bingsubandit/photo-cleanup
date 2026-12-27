@@ -152,6 +152,25 @@ try {
   assert.equal(trash.size, 17);
   console.log('ok  restore');
 
+  await page.click('text=Overview');
+  await page.click('[aria-label="Review together: May be two shots in a row"]');
+  await page.waitForSelector('.pair');
+  assert.equal(await page.locator('.pair').count(), 5);
+  if (process.env.SHOTS) {
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: `${process.env.SHOTS}/held.png` });
+  }
+  await page.click('.pair button >> nth=0');
+  await page.click('text=Put 4 in the bin');
+  await page.waitForSelector('text=Bin (4)');
+  assert.equal(await page.locator('.pair').count(), 1);
+  await page.click('text=Bin (4)');
+  await approve(page);
+  await toast(page, '4 photos in trash');
+  assert.equal(trash.size, 21);
+  assert.ok(['key-18', 'key-19', 'key-20'].every((k) => !trash.has(k)));
+  console.log('ok  held-back copies can be binned together');
+
   const local = await ctx.newPage();
   await local.goto(`chrome-extension://${ID}/index.html`);
   await local.waitForSelector('text=Ready to scan');

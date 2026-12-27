@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Photo Cleanup",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lets the Photo Cleanup page read your Google Photos library and move photos to trash after you confirm.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsd+IQTDexHPNi/47jCIzOoUuKrOZEJM5iUcUlxSpht+b2XCRa8iPbLDrn0u+YcYCxlfIUZi2zxy1+dxtWYad1NvNn4tojW5prj4fQB1xOg8M6SdVlkEs16uQ3mkfh9w5NNeRIIFnm2dzkOKrjBoD2B3T6Ve3Ijm5TX6Wiu426SxmSj0CoLpGEkX71m+pTJ+hk6zsDDn4jmunZVd/zkoIvaDOJk1OJ9nGZqY9l4oCLPHZnTzhT1cz1rJcCMwVsfF+0Tc1UF/QxfkkkQ9bcrP/9IbfJBRVQ3c4cg9HHoZDXQplP5yZ1tkoQN4BYcESSGprNoN91764yS8WyJRaCLTwsQIDAQAB",
   "minimum_chrome_version": "116",

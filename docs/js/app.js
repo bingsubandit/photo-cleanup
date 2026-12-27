@@ -283,9 +283,7 @@ function homeView() {
   const cardGain = waitingCards.reduce((n, c) => n + c.gain, 0);
   const unseen = s.library.items.filter((i) => i.thumb && !s.looks.has(i.mediaKey)).length;
   const kinds = Object.entries(CATEGORIES).map(([kind, c]) => ({ kind, ...c, cards: undecided(kind) })).filter((k) => k.cards.length);
-  const held = {};
-  for (const c of undecided('copies')) for (const why of Object.values(c.why)) held[why] = (held[why] ?? 0) + 1;
-  const reasons = Object.entries(held).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${why}: ${n.toLocaleString('en')}`).join('. ');
+  const held = [...Map.groupBy(undecided('copies'), mainReason)].sort((a, b) => b[1].length - a[1].length);
   const start = (label, session) => h('button', { onclick: () => startSession(session) }, label);
 
   return [
@@ -300,11 +298,20 @@ function homeView() {
         h('span', { className: 'num' }, bytes(autoGain)),
         h('button', { className: s.settings.autoApproved ? '' : 'primary', onclick: () => go('#copies') }, s.settings.autoApproved ? 'View' : 'Check a sample'))),
     ],
+    held.length > 0 && [
+      h('h2', {}, 'Copies that need your eye'),
+      h('p', { className: 'muted' }, 'Grouped by why they were held back. Look over a group and bin it in one go.'),
+      h('ul', { className: 'list' }, held.map(([why, cards]) => h('li', {},
+        h('strong', { className: 'grow' }, why),
+        h('span', { className: 'num' }, cards.length.toLocaleString('en')),
+        h('span', { className: 'num muted' }, bytes(cards.reduce((n, c) => n + c.gain, 0))),
+        h('button', { onclick: () => go(`#held/${encodeURIComponent(why)}`), 'aria-label': `Review together: ${why}` }, 'Review together')))),
+    ],
     kinds.length > 0 && [
       h('h2', {}, 'Your call'),
       h('div', { className: 'row' }, start('50 swipes', { limit: 50 }), start('Free 1 GB', { goal: 1e9 }), start('Go through everything', {})),
       h('ul', { className: 'list' }, kinds.map((k) => h('li', {},
-        h('span', { className: 'grow' }, h('strong', {}, k.label), h('span', { className: 'muted' }, k.kind === 'copies' ? reasons : k.hint)),
+        h('span', { className: 'grow' }, h('strong', {}, k.label), h('span', { className: 'muted' }, k.hint)),
         h('span', { className: 'num' }, k.cards.length.toLocaleString('en')),
         h('span', { className: 'num muted' }, bytes(k.cards.reduce((n, c) => n + c.gain, 0))),
         h('button', { onclick: () => startSession({ kind: k.kind }), 'aria-label': `Swipe through ${k.label}` }, 'Swipe'),
@@ -320,6 +327,66 @@ function homeView() {
       s.toCheck.length > 0 && h('button', { onclick: () => scan('check') }, `Compare ${s.toCheck.length.toLocaleString('en')} likely copies`),
       unseen > 0 && h('button', { onclick: () => scan('looks') }, `Carry on (${unseen.toLocaleString('en')} photos not looked at)`),
       h('button', { onclick: () => scan('full') }, 'Scan again')),
+  ];
+}
+
+const mainReason = (card) => Object.values(card.why)[0];
+const HELD_PAGE = 100;
+
+function heldView(arg = '') {
+  const why = decodeURIComponent(arg);
+  const all = undecided('copies').filter((c) => mainReason(c) === why);
+  if (!all.length) return [h('h1', {}, 'Nothing left here'), h('button', { onclick: () => go('#home') }, 'Back to overview')];
+  const cards = all.slice(0, HELD_PAGE);
+  const isShared = (i) => albumsOf(i).some((a) => a.shared);
+  const pairs = cards.flatMap((card) => {
+    const keep = card.items.find((i) => i.dedupKey === card.best);
+    return card.items.filter((i) => i !== keep).map((item) => ({ card, keep, item }));
+  });
+  const out = new Set(pairs.filter(({ item }) => !item.favorite && !isShared(item) && !isSensitive(item)));
+  const apply = async () => {
+    buttons.forEach((b) => { b.disabled = true; });
+    const n = out.size;
+    // Groups where everything stays are left for later.
+    for (const [card, list] of Map.groupBy([...out], (p) => p.card)) await decide(card, 'done', list.map((p) => p.item.dedupKey));
+    toast(`${plural(n, 'photo')} added to the bin.`);
+    render();
+    scrollTo(0, 0);
+  };
+  const buttons = [0, 1].map(() => h('button', { className: 'danger', onclick: apply }));
+  const flip = [];
+  const count = () => buttons.forEach((b) => {
+    b.textContent = `Put ${out.size} in the bin`;
+    b.disabled = !out.size;
+  });
+  const side = (label, i) => h('figure', {}, image(i, 400), h('figcaption', {}, label, h('br'), `${i.w} × ${i.h}, ${bytes(i.size ?? 0)}`, h('br'), i.name, h('br'), new Date(i.ts).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'medium' })));
+  const list = pairs.map((p) => {
+    const label = h('strong', {});
+    const btn = h('button', { disabled: p.item.favorite, onclick: () => { if (!out.delete(p)) out.add(p); paint(); count(); } });
+    const paint = () => {
+      const trash = out.has(p);
+      label.textContent = trash ? 'Trash' : p.item.favorite ? 'Keep (favourite)' : 'Keep';
+      label.className = trash ? 'warn' : '';
+      btn.textContent = trash ? 'Keep both' : 'Trash this copy';
+    };
+    flip.push(paint);
+    paint();
+    const notes = [isShared(p.item) && 'In a shared album. Others lose it too.', isSensitive(p.item) && 'Might be an ID, warranty or tax paper.'].filter(Boolean);
+    return h('div', { className: 'pair' }, h('div', {}, side(h('strong', {}, 'Keep'), p.keep), side(label, p.item)), notes.map((t) => h('p', { className: 'warn' }, t)), btn);
+  });
+  count();
+  const markAll = (on) => {
+    out.clear();
+    if (on) pairs.filter((p) => !p.item.favorite).forEach((p) => out.add(p));
+    flip.forEach((f) => f());
+    count();
+  };
+  return [
+    h('h1', {}, why),
+    h('p', {}, `The better version is on the left. Choose "Keep both" on any pair that isn't a real duplicate.${all.length > HELD_PAGE ? ` Showing ${HELD_PAGE} of ${all.length.toLocaleString('en')}; the next ones follow after this.` : ''}`),
+    h('div', { className: 'row' }, buttons[0], h('button', { onclick: () => markAll(true) }, 'Mark all for trash'), h('button', { onclick: () => markAll(false) }, 'Keep all')),
+    h('div', { className: 'pairs' }, list),
+    h('div', { className: 'row' }, buttons[1]),
   ];
 }
 
@@ -637,7 +704,7 @@ function historyView() {
 
 // ---------- routing ----------
 
-const VIEWS = { home: homeView, copies: copiesView, swipe: swipeView, grid: gridView, bin: binView, history: historyView };
+const VIEWS = { home: homeView, copies: copiesView, swipe: swipeView, grid: gridView, held: heldView, bin: binView, history: historyView };
 
 function render() {
   act = null;
