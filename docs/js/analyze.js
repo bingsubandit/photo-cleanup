@@ -64,6 +64,7 @@ export function rank(a, b) {
   );
 }
 
+const IN_A_ROW = 'May be two shots in a row';
 export const CHECK = 'Not compared up close yet';
 export const pairKey = (copy, keep) => `${copy.mediaKey}|${keep.mediaKey}`;
 const edited = (name) => stem(name).replace(/([-_ ](edited|edit|bearbeitet|collage|effects|bw)|~\d+)+$/, '');
@@ -96,7 +97,7 @@ export function hold(copy, keep, ctx) {
   if (sameSize && copy.size && copy.size === keep.size && looksSame(copy, keep, looks, true)) return null;
   // Two shots seconds apart can be near-identical, and only one of them may have the open eyes.
   const gap = Math.abs(copy.ts - keep.ts);
-  if (sameSize && gap > 0 && gap <= 60e3 && stem(copy.name) !== stem(keep.name)) return 'May be two shots in a row';
+  if (sameSize && gap > 0 && gap <= 60e3 && stem(copy.name) !== stem(keep.name)) return IN_A_ROW;
   // A video's thumbnail says little about the rest of it.
   if (copy.duration && Math.abs(copy.duration - keep.duration) > 100) return 'Video lengths differ slightly';
   const verdict = checked.get(pairKey(copy, keep));
@@ -221,7 +222,10 @@ export function analyze(library, ctx, now = Date.now()) {
     if (unsure.length) {
       const items = [keep, ...unsure];
       items.forEach((i) => used.add(i));
-      cards.push({ id, kind: 'copies', items, best: keep.dedupKey, why });
+      // Separate shots aren't copies of each other, so sharpness decides, not file size.
+      const sharp = (i) => ctx.looks.get(i.mediaKey).sharp;
+      const best = keep.favorite ? keep : unsure.filter((i) => why[i.dedupKey] === IN_A_ROW).reduce((b, i) => (sharp(i) > sharp(b) * 1.2 ? i : b), keep);
+      cards.push({ id, kind: 'copies', items, best: best.dedupKey, why });
     }
   }
 

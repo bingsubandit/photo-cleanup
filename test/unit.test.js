@@ -67,6 +67,11 @@ test('two shots seconds apart are never automatic', () => {
   const r = pair({ w: 4000, h: 3000, size: 4.9e6, name: 'IMG_2.jpg', ts: TAKEN + 3000 });
   assert.equal(r.auto.length + r.toCheck.length, 0);
 });
+test('of two shots in a row, the sharper one is kept', () => {
+  const items = [photo({ size: 6e6 }), photo({ name: 'IMG_2.jpg', ts: TAKEN + 3000 })];
+  const { cards } = run(items, [look(1, { sharp: 100 }), look(1, { sharp: 500 })]);
+  assert.equal(cards[0].best, items[1].dedupKey);
+});
 test('photos someone chose to keep together stay together', () => {
   const items = [photo(), photo({ ...small, name: 'x.jpg' })];
   const checked = new Map([[pairKey(items[1], items[0]), true]]);
